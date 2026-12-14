@@ -1,7 +1,7 @@
 # House style (house-style plugin)
 
-Project-level instructions (a repository's own CLAUDE.md) take precedence over this guidance where
-they conflict.
+Project-level instructions (a repository's own AGENTS.md or CLAUDE.md) take precedence over this
+guidance where they conflict.
 
 ## Git commits
 

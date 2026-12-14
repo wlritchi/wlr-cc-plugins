@@ -1,0 +1,9 @@
+{
+  "name": "house-style",
+  "displayName": "House Style",
+  "version": "0.4.0",
+  "description": "wlritchi's coding conventions: session guidance and a comment-discipline review agent",
+  "author": {
+    "name": "wlritchi"
+  }
+}

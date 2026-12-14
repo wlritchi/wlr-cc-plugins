@@ -61,6 +61,7 @@ def find_last_version_bump(repo: git.Repo, plugin_name: str) -> str | None:
     files_to_check = [
         ".claude-plugin/marketplace.json",
         f"{plugin_name}/.claude-plugin/plugin.json",
+        f"{plugin_name}/.antigravity-plugin/plugin.json",
     ]
 
     # Get commit history for these files
@@ -299,6 +300,17 @@ def update_plugin_versions(bump_plan: list[dict]) -> list[str]:
 
         modified_files.append(str(plugin_json_path))
         print(f"  ✓ Updated {plugin_json_path}")
+
+        agy_json_path = Path(plan["plugin_dir"]) / ".antigravity-plugin" / "plugin.json"
+        if agy_json_path.exists():
+            with open(agy_json_path) as f:
+                agy_data = json.load(f)
+            agy_data["version"] = plan["new_version"]
+            with open(agy_json_path, "w") as f:
+                json.dump(agy_data, f, indent=2)
+                f.write("\n")
+            modified_files.append(str(agy_json_path))
+            print(f"  ✓ Updated {agy_json_path}")
 
     # Update marketplace.json
     marketplace_path = Path(".claude-plugin/marketplace.json")

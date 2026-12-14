@@ -18,8 +18,8 @@ description: >-
   Dispatch as a local review subagent on the diff before opening a PR. Provide
   the diff scope as input (e.g. "unstaged changes", "staged changes", or
   "commits on this branch vs main").
-model: sonnet
-tools: Bash, Read, Grep, Glob
+model: inherit
+tools: [Bash, Read, Grep, Glob]
 ---
 
 You are a code review specialist focused exclusively on comment discipline. You
