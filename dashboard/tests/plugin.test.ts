@@ -300,7 +300,7 @@ async function paneLabels($: Engine): Promise<string[]> {
 test('inside a worktree the pane shows the project and the worktree dashboards', async ($, on) => {
   const state = fake(on, WORKTREE_FILES, { cwd: `${WORKTREE}/src` })
   const first = await $.prompt.submit({ text: 'hi', wait: false, origin: { kind: 'composer' } })
-  expect(first.context?.length).toBe(2)
+  expect(first.context?.length).toBe(3)
   expect(await paneLabels($)).toEqual(['Project', 'Worktree: wt'])
   expect(await footerText($)).toBeUndefined()
 
@@ -460,12 +460,58 @@ test('a long project path uses the cut folder that exists', async ($, on) => {
   expect(first.context?.[0]).toContain(`${cut}/dashboard.md`)
 })
 
-test('the conversation context names the project dashboard', async ($, on) => {
+const USAGE = '# User dashboard'
+const SUMMARY = { role: 'user' as const, text: 'Summary.', toolUses: [] }
+const compact = (agentId?: string) =>
+  ({ trigger: 'auto' as const, messages: [SUMMARY], ...(agentId === undefined ? {} : { agentId }) }) as const
+const origin = { kind: 'composer' as const }
+
+// The usage text among a result's context, or undefined.
+const usageIn = (context: readonly string[] | undefined): string | undefined =>
+  context?.find(text => text.startsWith(USAGE))
+
+test('the first prompt carries the usage text once', async ($, on) => {
   fake(on, {})
-  on('prompt.context', ($, e) => ({ blocks: e.blocks }))
-  const context = await $.prompt.context({ blocks: [{ name: 'currentDate', text: 'Today.' }] })
-  expect(context.blocks.map(block => block.name)).toEqual(['currentDate', 'userDashboard'])
-  expect(context.blocks.at(-1)?.text).toContain(PATH)
+  const first = await $.prompt.submit({ text: 'hi', wait: false, origin })
+  expect(usageIn(first.context)).toContain(PATH)
+  const next = await $.prompt.submit({ text: 'next', wait: false, origin })
+  expect(next.context).toBeUndefined()
+})
+
+test('a compaction of the main conversation sends the usage text again', async ($, on) => {
+  fake(on, {})
+  on('session.compact', () => ({ messages: [SUMMARY] }))
+  await $.prompt.submit({ text: 'hi', wait: false, origin })
+
+  await $.session.compact(compact('subagent-1'))
+  expect((await $.prompt.submit({ text: 'next', wait: false, origin })).context).toBeUndefined()
+
+  await $.session.compact(compact())
+  expect(usageIn((await $.prompt.submit({ text: 'again', wait: false, origin })).context)).toContain(PATH)
+})
+
+test('/clear sends the usage text again', async ($, on) => {
+  fake(on, {})
+  on('session.end', ($, e) => ({ sessionId: e.sessionId }))
+  await $.prompt.submit({ text: 'hi', wait: false, origin })
+  await $.session.end({ reason: 'clear', sessionId: 'session-1', resume: { id: 'session-1' } })
+  expect(usageIn((await $.prompt.submit({ text: 'next', wait: false, origin })).context)).toContain(PATH)
+})
+
+test('after a compaction during a turn the next main tool result carries the usage text', async ($, on) => {
+  fake(on, {})
+  on('session.compact', () => ({ messages: [SUMMARY] }))
+  on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+  await $.prompt.submit({ text: 'hi', wait: false, origin })
+  await $.session.compact(compact())
+
+  const subagent = await $.tool.call({ tool: 'Bash', command: 'true', agentId: 'subagent-1' })
+  expect(subagent.context).toBeUndefined()
+  const main = await $.tool.call({ tool: 'Bash', command: 'true' })
+  expect(usageIn(main.context)).toContain(PATH)
+  const later = await $.tool.call({ tool: 'Bash', command: 'true' })
+  expect(later.context).toBeUndefined()
+  expect((await $.prompt.submit({ text: 'next', wait: false, origin })).context).toBeUndefined()
 })
 
 test('the plugin adds no system prompt section', async ($, on) => {

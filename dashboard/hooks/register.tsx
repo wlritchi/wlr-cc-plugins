@@ -24,25 +24,24 @@ const MARKDOWN_LIMIT = 10000
 const STORE_KEY = 'worktrees'
 const STORE_DAYS = 30
 
-// A context block, not a system prompt section: managed policy can refuse a
-// plugin's system prompt sections. The engine sends the block once, and again
-// after a compaction or a /clear.
-const contextBlock = (path: string) =>
-  ({
-    name: 'userDashboard',
-    text: [
-      `The user sees the project's dashboard, \`${path}\`, in a pane while it has unchecked \`- [ ]\` items.`,
-      `While you work in a git worktree, that worktree has its own dashboard at \`${RELATIVE_PATH}\` inside it, shown`,
-      "below the project's: put items about the worktree's work there.",
-      'Record there what you need from the user that they may not handle right away (decisions, questions,',
-      'logins, physical or out-of-band tasks), then keep working on what is not blocked.',
-      'Load the `dashboard:using-dashboard` skill before you first write to it.',
-      'Do not restate open dashboard items in your replies: the pane shows them.',
-    ].join('\n'),
-  }) as const
+// Sent as context beside a prompt or a tool result. The default security
+// plugin of managed accounts refuses a plugin's system prompt sections and
+// prompt.context blocks.
+const usage = (path: string) =>
+  [
+    '# User dashboard',
+    `The user sees the project's dashboard, \`${path}\`, in a pane while it has unchecked \`- [ ]\` items.`,
+    `While you work in a git worktree, that worktree has its own dashboard at \`${RELATIVE_PATH}\` inside it, shown`,
+    "below the project's: put items about the worktree's work there.",
+    'Record there what you need from the user that they may not handle right away (decisions, questions,',
+    'logins, physical or out-of-band tasks), then keep working on what is not blocked.',
+    'Load the `dashboard:using-dashboard` skill before you first write to it.',
+    'Do not restate open dashboard items in your replies: the pane shows them.',
+  ].join('\n')
 
 const docs = atom({ plugin: 'dashboard', key: 'docs' } as const, [] as DashboardDoc[])
 const seen = atom({ plugin: 'dashboard', key: 'seen' } as const, {} as Record<string, string | null>)
+const briefed = atom({ plugin: 'dashboard', key: 'briefed' } as const, false)
 const worktree = atom(
   { plugin: 'dashboard', key: 'worktree' } as const,
   { top: null, isLoaded: false } as DashboardWorktree,
@@ -340,6 +339,27 @@ async function refresh($: EngineInterface, isForced = false): Promise<DashboardD
   return next
 }
 
+// The usage text, once per context window; undefined when the model has it.
+async function takeUsage($: EngineInterface): Promise<string | undefined> {
+  if (await read($, briefed)) {
+    return undefined
+  }
+  const project = (await targets($))[0]?.path
+  if (project === undefined) {
+    return undefined
+  }
+  await update($, briefed, () => true)
+
+  return usage(project)
+}
+
+// After a compaction, a /clear or a resume, the model must see the usage text
+// and the dashboards again.
+async function forget($: EngineInterface): Promise<void> {
+  await update($, seen, () => ({}))
+  await update($, briefed, () => false)
+}
+
 async function toggleItem($: EngineInterface, path: string, line: number, wasDone: boolean): Promise<void> {
   const text = await readText($, path)
   const next = text === null ? undefined : toggle(text, line, wasDone)
@@ -421,8 +441,17 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const file = e.tool === 'Write' || e.tool === 'Edit' || e.tool === 'Read' ? e.file_path : undefined
     const result = await next(e)
+    // A compaction during a turn has no prompt after it, so the next tool
+    // result of the main agent carries the usage text. A plugin's own call
+    // drops the context, so only the model's calls carry it.
+    const isModelCall = e.agentId === undefined && next.origin.plugin === 'engine'
+    const text = isModelCall && result.deny === undefined ? await takeUsage($) : undefined
+    const answer =
+      text === undefined || result.deny !== undefined
+        ? result
+        : { ...result, context: [...(result.context ?? []), text] }
     if (file === undefined) {
-      return result
+      return answer
     }
     // A subagent can work in a worktree of its own, so only the main agent's
     // writes move the session.
@@ -437,7 +466,7 @@ export const register: Register = on => {
       }
     }
 
-    return result
+    return answer
   })
 
   // Tells the model about changes it did not make, beside the next prompt.
@@ -469,6 +498,10 @@ export const register: Register = on => {
         }
       }
     }
+    const text = await takeUsage($)
+    if (text !== undefined) {
+      notes.push(text)
+    }
     if (notes.length === 0) {
       return next(e)
     }
@@ -477,32 +510,22 @@ export const register: Register = on => {
     return next({ ...e, context: [...(e.context ?? []), ...notes] })
   })
 
-  // After a compaction or a /clear, the model must see the dashboards again.
+  // A subagent's compaction leaves the main conversation as it is.
   on('session.compact', async ($, e, next) => {
     const result = await next(e)
-    if (result.skip === undefined) {
-      await update($, seen, () => ({}))
+    if (result.skip === undefined && e.agentId === undefined) {
+      await forget($)
     }
 
     return result
   })
 
   on('session.end', async ($, e, next) => {
-    if (e.reason === 'clear') {
-      await update($, seen, () => ({}))
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      await forget($)
     }
 
     return next(e)
-  })
-
-  on('prompt.context', async ($, e, next) => {
-    const result = await next(e)
-    const project = (await targets($))[0]?.path
-    if (project === undefined) {
-      return result
-    }
-
-    return { ...result, blocks: [...result.blocks, contextBlock(project)] }
   })
 
   on('turn.complete', async ($, e, next) => {

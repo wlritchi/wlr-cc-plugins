@@ -20,6 +20,8 @@ declare module 'claude-code' {
       docs: DashboardDoc[]
       /** Per dashboard path, the text the model saw last in this context window. */
       seen: Record<string, string | null>
+      /** True once the model has the usage text in this context window. */
+      briefed: boolean
       worktree: DashboardWorktree
       reminder: number
       dismissed: string[]
