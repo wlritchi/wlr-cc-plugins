@@ -1,3 +1,16 @@
 {
-  "modules": ["./register.tsx"]
+  "modules": ["./register.tsx"],
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat -- \"${CLAUDE_PLUGIN_DATA}/usage-${CLAUDE_CODE_SESSION_ID}.md\" 2>/dev/null || true"
+          }
+        ]
+      }
+    ]
+  }
 }

@@ -112,8 +112,9 @@ Rules:
 When the dashboard changed since you last saw it, the plugin adds a note to the
 next prompt, and says the change came from outside your tool calls. The note lists the changes ("Checked off: ...", "Edited: ...") and
 the current content. The first prompt of a session, or the first after a
-compaction or `/clear`, includes the full dashboard if it has open items, and
-the "User dashboard" note with the exact path.
+compaction or `/clear`, includes the full dashboard if it has open items. The
+"User dashboard" note with the exact path comes with the first prompt of a
+session and after a `/clear`; after a compaction it comes at once.
 
 - **A checked task** means the user says it is done. If a quick check is
   available (for example `gh auth status`), do it, then continue the work that was

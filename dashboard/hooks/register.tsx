@@ -24,9 +24,10 @@ const MARKDOWN_LIMIT = 10000
 const STORE_KEY = 'worktrees'
 const STORE_DAYS = 30
 
-// Sent as context beside a prompt or a tool result. The default security
-// plugin of managed accounts refuses a plugin's system prompt sections and
-// prompt.context blocks.
+// Sent as context beside the first prompt, and printed by the SessionStart hook
+// in hooks.json after a compaction. The default security plugin of managed
+// accounts refuses a plugin's system prompt sections and prompt.context
+// blocks, and keeps a plugin's own session.compact hook from running.
 const usage = (path: string) =>
   [
     '# User dashboard',
@@ -339,22 +340,54 @@ async function refresh($: EngineInterface, isForced = false): Promise<DashboardD
   return next
 }
 
+// The file the SessionStart hook in hooks.json prints, or undefined.
+async function usageFile($: EngineInterface, sessionId?: string): Promise<string | undefined> {
+  const env = await $.process.hookEnv()
+  const dir = env.CLAUDE_PLUGIN_DATA
+  const id = sessionId ?? env.CLAUDE_CODE_SESSION_ID
+  return dir === undefined || id === undefined ? undefined : `${dir}/usage-${id}.md`
+}
+
+// The path and text last written, so that each prompt does not write again.
+let writtenUsage: string | undefined
+let isUsageFailureLogged = false
+
+// A failure here must not stop the prompt's notes, so it is logged once.
+async function writeUsage($: EngineInterface, text: string): Promise<void> {
+  try {
+    const path = await usageFile($)
+    const key = `${path}\n${text}`
+    if (path === undefined || writtenUsage === key) {
+      return
+    }
+    await $.fs.write(path, text)
+    writtenUsage = key
+  } catch (error) {
+    if (!isUsageFailureLogged) {
+      isUsageFailureLogged = true
+      $.ui.log(`Dashboard: after a compaction the model will not get the usage text: ${String(error)}`)
+    }
+  }
+}
+
 // The usage text, once per context window; undefined when the model has it.
 async function takeUsage($: EngineInterface): Promise<string | undefined> {
-  if (await read($, briefed)) {
-    return undefined
-  }
   const project = (await targets($))[0]?.path
   if (project === undefined) {
     return undefined
   }
+  const text = usage(project)
+  await writeUsage($, text)
+  if (await read($, briefed)) {
+    return undefined
+  }
   await update($, briefed, () => true)
 
-  return usage(project)
+  return text
 }
 
-// After a compaction, a /clear or a resume, the model must see the usage text
-// and the dashboards again.
+// After a /clear or a resume, the model must see the usage text and the
+// dashboards again.
 async function forget($: EngineInterface): Promise<void> {
   await update($, seen, () => ({}))
   await update($, briefed, () => false)
@@ -441,17 +474,8 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const file = e.tool === 'Write' || e.tool === 'Edit' || e.tool === 'Read' ? e.file_path : undefined
     const result = await next(e)
-    // A compaction during a turn has no prompt after it, so the next tool
-    // result of the main agent carries the usage text. A plugin's own call
-    // drops the context, so only the model's calls carry it.
-    const isModelCall = e.agentId === undefined && next.origin.plugin === 'engine'
-    const text = isModelCall && result.deny === undefined ? await takeUsage($) : undefined
-    const answer =
-      text === undefined || result.deny !== undefined
-        ? result
-        : { ...result, context: [...(result.context ?? []), text] }
     if (file === undefined) {
-      return answer
+      return result
     }
     // A subagent can work in a worktree of its own, so only the main agent's
     // writes move the session.
@@ -466,7 +490,7 @@ export const register: Register = on => {
       }
     }
 
-    return answer
+    return result
   })
 
   // Tells the model about changes it did not make, beside the next prompt.
@@ -510,11 +534,13 @@ export const register: Register = on => {
     return next({ ...e, context: [...(e.context ?? []), ...notes] })
   })
 
+  // After a compaction the model must see the dashboards again. The usage text
+  // comes from the SessionStart hook, which also runs where this hook does not.
   // A subagent's compaction leaves the main conversation as it is.
   on('session.compact', async ($, e, next) => {
     const result = await next(e)
     if (result.skip === undefined && e.agentId === undefined) {
-      await forget($)
+      await update($, seen, () => ({}))
     }
 
     return result
@@ -523,6 +549,10 @@ export const register: Register = on => {
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear' || e.reason === 'resume') {
       await forget($)
+    }
+    const file = e.reason === 'unload' ? undefined : await usageFile($, e.sessionId)
+    if (file !== undefined) {
+      await $.process.run(['rm', '-f', '--', file])
     }
 
     return next(e)

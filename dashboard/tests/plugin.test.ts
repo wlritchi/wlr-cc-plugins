@@ -6,12 +6,14 @@ const ROOT = '/project'
 const HOME = '/home/user'
 const PATH = `${HOME}/.claude/projects/-project/dashboard.md`
 const OLD_PATH = `${ROOT}/.claude/local/dashboard.md`
+const DATA = `${HOME}/.claude/plugins/data/dashboard`
 
 type Fake = {
   files: Map<string, string>
   dirs: Set<string>
   panes: UiPane[]
   cwd: string
+  sessionId: string
 }
 
 type FakeOptions = {
@@ -21,6 +23,7 @@ type FakeOptions = {
   dirs?: string[]
   store?: Record<string, unknown>
   env?: Record<string, string>
+  hasData?: boolean
 }
 
 // Answers the engine calls the plugin makes, from memory.
@@ -32,15 +35,27 @@ function fake(on: On, files: Record<string, string>, options: FakeOptions | bool
     dirs = [`${ROOT}/.git`],
     store = {},
     env = { HOME },
+    hasData = true,
   } = typeof options === 'boolean' ? { isPlaced: options } : options
-  const state: Fake = { files: new Map(Object.entries(files)), dirs: new Set(dirs), panes: [], cwd }
+  const state: Fake = {
+    files: new Map(Object.entries(files)),
+    dirs: new Set(dirs),
+    panes: [],
+    cwd,
+    sessionId: 'session-1',
+  }
   let tick = 0
   mock.clock(on)
   mock.store(on, store)
   mock.env(on, env)
   on('session.root', () => ({ value: root }))
   on('session.cwd', () => ({ value: state.cwd }))
-  on('session.id', () => ({ value: 'session-1' }))
+  on('session.id', () => ({ value: state.sessionId }))
+  on('process.hookEnv', () =>
+    hasData
+      ? { value: { CLAUDE_PLUGIN_DATA: DATA, CLAUDE_CODE_SESSION_ID: state.sessionId } }
+      : { deny: 'no data folder' },
+  )
   on('fs.exists', ($, e) => ({ value: state.files.has(e.path) || state.dirs.has(e.path) }))
   on('fs.stat', ($, e) => ({
     value: {
@@ -478,8 +493,24 @@ test('the first prompt carries the usage text once', async ($, on) => {
   expect(next.context).toBeUndefined()
 })
 
-test('a compaction of the main conversation sends the usage text again', async ($, on) => {
-  fake(on, {})
+const usageFile = (sessionId: string) => `${DATA}/usage-${sessionId}.md`
+
+test('the usage text is kept in a file for the SessionStart hook', async ($, on) => {
+  const state = fake(on, {})
+  await $.prompt.submit({ text: 'hi', wait: false, origin })
+  expect(state.files.get(usageFile('session-1'))).toStartWith(USAGE)
+  expect(state.files.get(usageFile('session-1'))).toContain(PATH)
+})
+
+test('a usage file that cannot be written does not stop the usage text', async ($, on) => {
+  fake(on, {}, { hasData: false })
+  on('ui.log', () => ({ value: undefined }))
+  const first = await $.prompt.submit({ text: 'hi', wait: false, origin })
+  expect(usageIn(first.context)).toContain(PATH)
+})
+
+test('after a compaction the next prompt carries the dashboard but not the usage text', async ($, on) => {
+  fake(on, { [PATH]: '- [ ] Approve the deploy\n' })
   on('session.compact', () => ({ messages: [SUMMARY] }))
   await $.prompt.submit({ text: 'hi', wait: false, origin })
 
@@ -487,31 +518,29 @@ test('a compaction of the main conversation sends the usage text again', async (
   expect((await $.prompt.submit({ text: 'next', wait: false, origin })).context).toBeUndefined()
 
   await $.session.compact(compact())
-  expect(usageIn((await $.prompt.submit({ text: 'again', wait: false, origin })).context)).toContain(PATH)
+  const after = await $.prompt.submit({ text: 'again', wait: false, origin })
+  expect(after.context?.length).toBe(1)
+  expect(after.context?.[0]).toContain('Approve the deploy')
 })
 
-test('/clear sends the usage text again', async ($, on) => {
-  fake(on, {})
+test('/clear sends the usage text again and moves its file to the new session', async ($, on) => {
+  const state = fake(on, {})
   on('session.end', ($, e) => ({ sessionId: e.sessionId }))
   await $.prompt.submit({ text: 'hi', wait: false, origin })
   await $.session.end({ reason: 'clear', sessionId: 'session-1', resume: { id: 'session-1' } })
+  expect(state.files.has(usageFile('session-1'))).toBe(false)
+
+  state.sessionId = 'session-2'
   expect(usageIn((await $.prompt.submit({ text: 'next', wait: false, origin })).context)).toContain(PATH)
+  expect(state.files.get(usageFile('session-2'))).toContain(PATH)
 })
 
-test('after a compaction during a turn the next main tool result carries the usage text', async ($, on) => {
-  fake(on, {})
-  on('session.compact', () => ({ messages: [SUMMARY] }))
-  on('tool.call', () => ({ result: { stdout: '', stderr: '', interrupted: false } }))
+test('a reload keeps the usage file', async ($, on) => {
+  const state = fake(on, {})
+  on('session.end', ($, e) => ({ sessionId: e.sessionId }))
   await $.prompt.submit({ text: 'hi', wait: false, origin })
-  await $.session.compact(compact())
-
-  const subagent = await $.tool.call({ tool: 'Bash', command: 'true', agentId: 'subagent-1' })
-  expect(subagent.context).toBeUndefined()
-  const main = await $.tool.call({ tool: 'Bash', command: 'true' })
-  expect(usageIn(main.context)).toContain(PATH)
-  const later = await $.tool.call({ tool: 'Bash', command: 'true' })
-  expect(later.context).toBeUndefined()
-  expect((await $.prompt.submit({ text: 'next', wait: false, origin })).context).toBeUndefined()
+  await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+  expect(state.files.has(usageFile('session-1'))).toBe(true)
 })
 
 test('the plugin adds no system prompt section', async ($, on) => {
