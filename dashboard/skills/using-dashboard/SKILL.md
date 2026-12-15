@@ -9,8 +9,9 @@ The dashboard is a markdown file in Claude Code's folder for the project:
 `~/.claude/projects/<project>/dashboard.md`, where `<project>` is the absolute path
 of the project's main checkout with each character that is not a letter or a
 digit changed to `-` (for `/home/me/app`, `~/.claude/projects/-home-me-app/dashboard.md`).
-The system prompt gives the exact path; use that one. A git worktree the session
-works in has a second dashboard inside the worktree (see [Worktrees](#worktrees)).
+The `userDashboard` block of the session context gives the exact path; use that
+one. A git worktree the session works in has a second dashboard inside the
+worktree (see [Worktrees](#worktrees)).
 The `dashboard` plugin shows it to the user in a pane. The
 pane opens by itself when the file has unchecked items, and it closes when every
 item is checked. The user can toggle it with `/dashboard`, check off items in the

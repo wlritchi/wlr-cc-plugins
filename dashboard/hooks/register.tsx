@@ -24,14 +24,13 @@ const MARKDOWN_LIMIT = 10000
 const STORE_KEY = 'worktrees'
 const STORE_DAYS = 30
 
-// The text changes only when the project changes, so that it does not change
-// the prompt cache from turn to turn.
-const section = (path: string) =>
+// A context block, not a system prompt section: managed policy can refuse a
+// plugin's system prompt sections. The engine sends the block once, and again
+// after a compaction or a /clear.
+const contextBlock = (path: string) =>
   ({
-    id: 'dashboard:usage',
-    scope: 'session',
+    name: 'userDashboard',
     text: [
-      '# User dashboard',
       `The user sees the project's dashboard, \`${path}\`, in a pane while it has unchecked \`- [ ]\` items.`,
       `While you work in a git worktree, that worktree has its own dashboard at \`${RELATIVE_PATH}\` inside it, shown`,
       "below the project's: put items about the worktree's work there.",
@@ -496,18 +495,14 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('prompt.compose', async ($, e, next) => {
-    const composed = await next(e)
-    if (e.traits.includes('bare') || e.traits.includes('print') || e.traits.includes('teammate')) {
-      return composed
-    }
-
+  on('prompt.context', async ($, e, next) => {
+    const result = await next(e)
     const project = (await targets($))[0]?.path
     if (project === undefined) {
-      return composed
+      return result
     }
 
-    return { sections: [...composed.sections, section(project)] }
+    return { ...result, blocks: [...result.blocks, contextBlock(project)] }
   })
 
   on('turn.complete', async ($, e, next) => {

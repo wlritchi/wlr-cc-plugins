@@ -460,7 +460,15 @@ test('a long project path uses the cut folder that exists', async ($, on) => {
   expect(first.context?.[0]).toContain(`${cut}/dashboard.md`)
 })
 
-test('the system prompt names the project dashboard', async ($, on) => {
+test('the conversation context names the project dashboard', async ($, on) => {
+  fake(on, {})
+  on('prompt.context', ($, e) => ({ blocks: e.blocks }))
+  const context = await $.prompt.context({ blocks: [{ name: 'currentDate', text: 'Today.' }] })
+  expect(context.blocks.map(block => block.name)).toEqual(['currentDate', 'userDashboard'])
+  expect(context.blocks.at(-1)?.text).toContain(PATH)
+})
+
+test('the plugin adds no system prompt section', async ($, on) => {
   fake(on, {})
   on('prompt.compose', () => ({ sections: [] }))
   const composed = await $.prompt.compose({
@@ -471,5 +479,5 @@ test('the system prompt names the project dashboard', async ($, on) => {
     outputStyle: null,
     traits: [],
   })
-  expect(composed.sections.at(-1)?.text).toContain(PATH)
+  expect(composed.sections).toEqual([])
 })
